@@ -8,7 +8,6 @@ def format_to_srt_style(seconds):
         return "00:00,00"
     minutes = int(seconds // 60)
     remaining_seconds = seconds % 60
-    # Formats precisely to Minutes:Seconds,Centiseconds matching your target format
     return f"{minutes:02d}:{remaining_seconds:05.2f}".replace('.', ',')
 
 def main():
@@ -45,16 +44,20 @@ def main():
     print("Running forced-alignment engine...")
     alignment_result = whisperx.align(dummy_transcript, model_a, metadata, audio, "cpu", return_char_alignments=False)
     
-    # SAFE EXTRACTION: Handle list output directly without using .get()
+    # DIRECTLY EXTRACTING WORDS - REMOVED ALL .get() METHODS
     all_words = []
     if isinstance(alignment_result, list):
         for segment in alignment_result:
             if isinstance(segment, dict) and "words" in segment:
                 all_words.extend(segment["words"])
     elif isinstance(alignment_result, dict):
-        all_words = alignment_result.get("word_segments", alignment_result.get("segments", [{}])[0].get("words", []))
-    
-    print("Mapping word timestamps back to original phrases...")
+        if "word_segments" in alignment_result:
+            all_words = alignment_result["word_segments"]
+        elif "segments" in alignment_result and len(alignment_result["segments"]) > 0:
+            if "words" in alignment_result["segments"][0]:
+                all_words = alignment_result["segments"][0]["words"]
+
+    print("Mapping word timestamps and filtering noise padding...")
     final_phrases = []
     simple_lines = []
     word_index = 0
@@ -72,8 +75,21 @@ def main():
         valid_timestamps = [w for w in phrase_word_data if "start" in w and "end" in w]
         
         if valid_timestamps:
-            phrase_start = round(valid_timestamps[0]["start"], 2)
-            phrase_end = round(valid_timestamps[-1]["end"], 2)
+            phrase_start = valid_timestamps[0]["start"]
+            phrase_end = valid_timestamps[-1]["end"]
+            
+            # NOISE GUARD: Prevent words from swallowing preceding silence
+            first_word_duration = valid_timestamps[0]["end"] - valid_timestamps[0]["start"]
+            if first_word_duration > 0.8:
+                phrase_start = valid_timestamps[0]["end"] - 0.35 
+            
+            last_word_duration = valid_timestamps[-1]["end"] - valid_timestamps[-1]["start"]
+            if last_word_duration > 0.8:
+                phrase_end = valid_timestamps[-1]["start"] + 0.35
+
+            phrase_start = max(0.0, round(phrase_start, 2))
+            phrase_end = min(audio_duration_seconds, round(phrase_end, 2))
+            
             readable_start = format_to_srt_style(phrase_start)
             readable_end = format_to_srt_style(phrase_end)
         else:
